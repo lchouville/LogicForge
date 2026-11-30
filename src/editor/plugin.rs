@@ -48,7 +48,7 @@ use super::pin_header::{
 use super::placement::{handle_rotation_input, handle_tool_arming};
 use super::pointer::{ActiveTouch, PointerState, update_pointer_state};
 use super::preview::{sync_placement_preview, tint_placement_preview};
-use super::project::{ProjectView, init_project_library};
+use super::project::{ProjectView, autosave_on_exit, init_project_library};
 use super::resources::{
     ArmedTool, ChipInstanceSlotAllocator, EditDragState, InteractionState, Mode, PendingRotation,
     PickCycleState, Selected, SpawnOrderCounter,
@@ -97,7 +97,7 @@ impl Plugin for EditorPlugin {
                     spawn_action_bar,
                     spawn_view_toggle_button,
                     spawn_inspector_panel,
-                    init_project_library,
+                    init_project_library.after(spawn_camera),
                     spawn_sidebar,
                     spawn_structure_toolbar,
                     spawn_structure_name_label,
@@ -254,6 +254,7 @@ impl Plugin for EditorPlugin {
                     handle_sidebar_toggle_click,
                     sync_sidebar_collapse,
                     handle_chip_view_toggle_click,
+                    autosave_on_exit,
                 ),
             );
     }

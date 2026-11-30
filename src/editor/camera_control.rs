@@ -258,7 +258,7 @@ pub fn handle_camera_pinch_zoom(
     else {
         return;
     };
-    if last_distance <= f32::EPSILON {
+    if last_distance <= f32::EPSILON || distance <= f32::EPSILON {
         return;
     }
 

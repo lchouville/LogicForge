@@ -27,7 +27,7 @@ use super::spawn::placeholder_sprite;
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub struct StructureCell(pub IVec2);
 
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StructureBlockKind {
     /// Structural block — placing several (adjacent or not) is how the
     /// player builds the chip's exterior silhouette. Tinted by

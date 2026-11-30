@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::simulation::components::{Cable, GateKind, GridPosition, Lamp, PinHeader, Switch};
 
@@ -21,9 +22,10 @@ use super::spawn::{
 use crate::constants::SPAWN_Z_STEP;
 use crate::rendering::cable::spawn_cable;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProjectId(pub u32);
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectEntry {
     pub id: ProjectId,
     pub name: String,
@@ -35,12 +37,13 @@ pub type ChipBlueprint = (String, Color, Vec<(IVec2, StructureBlockKind, String)
 
 /// A placed circuit entity, captured just enough to respawn it identically
 /// via the same `spawn_*` functions used for live placement — see
-/// `switch_to_project`/`spawn_saved_entity`. Deliberately not
-/// `#[derive(Serialize)]`: this never leaves memory, so plain Rust data is
-/// enough. `pub(crate)` (not private) and `Clone`: `chip_instance.rs` needs
-/// to name this type for `ChipInstance::interior` and clone entries out of
-/// it when spawning a placed chip's private interior circuit.
-#[derive(Clone)]
+/// `switch_to_project`/`spawn_saved_entity`. Also the on-disk save format
+/// (see `autosave`/`load_saved_library`): `Serialize`/`Deserialize` round-trip
+/// this straight to/from JSON, no separate save schema needed. `pub(crate)`
+/// (not private) and `Clone`: `chip_instance.rs` needs to name this type for
+/// `ChipInstance::interior` and clone entries out of it when spawning a
+/// placed chip's private interior circuit.
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum SavedEntity {
     AndOrGate {
         kind: GateKind,
@@ -82,6 +85,7 @@ pub(crate) enum SavedEntity {
     },
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct SavedCamera {
     translation: Vec2,
     scale: f32,
@@ -91,6 +95,7 @@ struct SavedCamera {
 /// `chip_structure::spawn_structure_block` — same reasoning as
 /// `SavedEntity`. `label` is only ever non-empty for a `Pin` or `Lamp` block
 /// (Corps has no `StructurePinLabel` component to read).
+#[derive(Clone, Serialize, Deserialize)]
 struct SavedStructureBlock {
     kind: StructureBlockKind,
     cell: IVec2,
@@ -108,7 +113,7 @@ pub type CircuitEntityFilter = Or<(With<GridPosition>, With<Cable>)>;
 /// `structure_label: None` mean "never customized yet", so a fresh project
 /// starts on `ActiveStructureColor`/`ActiveStructureLabel`'s own defaults
 /// rather than baking those defaults in here too.
-#[derive(Default)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct ProjectData {
     entities: Vec<SavedEntity>,
     camera: Option<SavedCamera>,
@@ -289,52 +294,177 @@ pub struct CircuitQueries<'w, 's> {
     pub cables: Query<'w, 's, &'static Cable>,
 }
 
-/// Starts the player on a real, visible, selected "Projet 1" — same
-/// `create_project` auto-naming as any project the player creates later, no
-/// special-cased hidden entry (an earlier version of this reserved id `0`
-/// for an unlisted "free mode" project; the player found that confusing —
-/// see `notes/claude/2026-08-19.md` — so it's gone).
-pub fn init_project_library(mut commands: Commands) {
-    let mut library = ProjectLibrary {
-        entries: Vec::new(),
-        data: HashMap::new(),
-        active: ProjectId(0),
-        next_id: 1,
+/// On-disk mirror of everything `autosave`/`init_project_library` need to
+/// round-trip a `ProjectLibrary` through `save.json` — `data` is a
+/// `Vec<(ProjectId, ProjectData)>` rather than the runtime `HashMap`
+/// (serde_json only accepts string keys for map types, and `ProjectId`
+/// serializes as a bare number), and includes `active`'s own data even
+/// though the runtime `ProjectLibrary.data` never stores the active
+/// project's data (it's live ECS entities instead) — see `autosave`.
+#[derive(Serialize, Deserialize)]
+struct SaveFile {
+    entries: Vec<ProjectEntry>,
+    data: Vec<(ProjectId, ProjectData)>,
+    active: ProjectId,
+    next_id: u32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_path() -> &'static std::path::Path {
+    std::path::Path::new("save.json")
+}
+
+/// Writes every project's data to `save.json`, including `active_id`'s own
+/// (not in `library.data` at the moment this is called — see
+/// `switch_to_project`/`autosave_on_exit`, the only two callers). Best
+/// effort: a failed write (read-only disk, serialization bug) is silently
+/// skipped rather than crashing the game over a save.
+///
+/// shortcut: native-only, since wasm has no filesystem — the web build
+/// still loses work on tab close. Upgrade: back this with `localStorage`
+/// via `web_sys` once the web build needs real persistence too.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_library(library: &ProjectLibrary, active_id: ProjectId, active_data: ProjectData) {
+    let mut data: Vec<(ProjectId, ProjectData)> = library
+        .data
+        .iter()
+        .map(|(id, data)| (*id, data.clone()))
+        .collect();
+    data.push((active_id, active_data));
+    let save = SaveFile {
+        entries: library.entries.clone(),
+        data,
+        active: active_id,
+        next_id: library.next_id,
     };
-    library.active = library.create_project();
+    if let Ok(json) = serde_json::to_string(&save) {
+        let _ = std::fs::write(save_path(), json);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_library(_library: &ProjectLibrary, _active_id: ProjectId, _active_data: ProjectData) {}
+
+/// Splits a parsed `SaveFile` back into a `ProjectLibrary` (every
+/// non-active project's data) and the active project's own `ProjectData` —
+/// pulled out of `load_saved_library` so the merge/split logic that has to
+/// stay the exact inverse of `save_library`'s own merge can be unit-tested
+/// without touching the filesystem.
+fn split_save_file(save: SaveFile) -> (ProjectLibrary, ProjectData) {
+    let mut data = HashMap::new();
+    let mut active_data = None;
+    for (id, project_data) in save.data {
+        if id == save.active {
+            active_data = Some(project_data);
+        } else {
+            data.insert(id, project_data);
+        }
+    }
+    let library = ProjectLibrary {
+        entries: save.entries,
+        data,
+        active: save.active,
+        next_id: save.next_id,
+    };
+    (library, active_data.unwrap_or_default())
+}
+
+/// Reads `save.json` back into a `ProjectLibrary` plus the active project's
+/// own `ProjectData` (not inserted into the library's map — the caller
+/// spawns it into the world directly instead, same as `switch_to_project`'s
+/// incoming half). `None` on any failure (missing file, corrupt JSON): the
+/// caller falls back to a fresh empty project, same as before this existed.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_saved_library() -> Option<(ProjectLibrary, ProjectData)> {
+    let json = std::fs::read_to_string(save_path()).ok()?;
+    let save: SaveFile = serde_json::from_str(&json).ok()?;
+    Some(split_save_file(save))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_saved_library() -> Option<(ProjectLibrary, ProjectData)> {
+    None
+}
+
+/// Starts the player on whatever `save.json` last held (see `save_library`),
+/// or a fresh, visible, selected "Projet 1" if there's nothing to load —
+/// same `create_project` auto-naming as any project the player creates
+/// later, no special-cased hidden entry (an earlier version of this reserved
+/// id `0` for an unlisted "free mode" project; the player found that
+/// confusing — see `notes/claude/2026-08-19.md` — so it's gone).
+pub fn init_project_library(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut state: TransientEditorState,
+    mut customization: StructureCustomization,
+    camera: Single<(&mut Transform, &mut Projection), With<Camera2d>>,
+) {
+    let (mut camera_transform, mut projection) = camera.into_inner();
+    let (library, active_data) = load_saved_library().unwrap_or_else(|| {
+        let mut library = ProjectLibrary {
+            entries: Vec::new(),
+            data: HashMap::new(),
+            active: ProjectId(0),
+            next_id: 1,
+        };
+        library.active = library.create_project();
+        (library, ProjectData::default())
+    });
+
+    for saved in &active_data.entities {
+        spawn_saved_entity(
+            &mut commands,
+            &asset_server,
+            saved,
+            IVec2::ZERO,
+            &mut state.spawn_order.0,
+            &mut state.chip_slots,
+        );
+    }
+    customization.color.0 = active_data
+        .structure_color
+        .unwrap_or(ActiveStructureColor::default().0);
+    customization.label.0 = active_data.structure_label.unwrap_or_default();
+    for saved in &active_data.structure_entities {
+        let z = state.spawn_order.0;
+        state.spawn_order.0 += SPAWN_Z_STEP;
+        spawn_structure_block(
+            &mut commands,
+            &asset_server,
+            saved.cell,
+            saved.kind,
+            customization.color.0,
+            &saved.label,
+            z,
+        );
+    }
+    if let Some(saved_camera) = active_data.camera {
+        camera_transform.translation = saved_camera
+            .translation
+            .extend(camera_transform.translation.z);
+        if let Projection::Orthographic(ortho) = projection.as_mut() {
+            ortho.scale = saved_camera.scale;
+        }
+    }
+
     commands.insert_resource(library);
 }
 
-/// Snapshots the currently-active circuit into `library`'s data for its own
-/// id, despawns it from the world, then respawns `target`'s saved circuit
-/// (or nothing, if `target` has never been visited) and restores its camera
-/// view. No-op if `target` is already active. Also resets every piece of
-/// transient editor state that could reference a now-despawned entity —
-/// same reasoning as `reset_transient_editor_state`'s own doc comment.
-#[allow(clippy::too_many_arguments)]
-pub fn switch_to_project(
-    target: ProjectId,
-    library: &mut ProjectLibrary,
-    commands: &mut Commands,
-    asset_server: &AssetServer,
+/// Captures the currently-active circuit (and its camera/structure
+/// customization) into a `ProjectData` — the shared half of
+/// `switch_to_project`'s outgoing snapshot and `autosave_on_exit`'s save, so
+/// both read the live world identically.
+fn capture_active_project(
     circuit: &CircuitQueries,
-    despawn_targets: &Query<Entity, CircuitEntityFilter>,
     structure_blocks: &Query<(
         &StructureBlockKind,
         &StructureCell,
         Option<&StructurePinLabel>,
     )>,
-    structure_despawn_targets: &Query<Entity, With<StructureCell>>,
-    customization: &mut StructureCustomization,
-    camera_transform: &mut Transform,
-    projection: &mut Projection,
-    state: &mut TransientEditorState,
-    view_switch: &mut ViewSwitchState,
-) {
-    if target == library.active {
-        return;
-    }
-
+    camera_transform: &Transform,
+    projection: &Projection,
+    customization: &StructureCustomization,
+) -> ProjectData {
     let mut outgoing = ProjectData::default();
     for (kind, position, transform) in circuit.gates.iter() {
         let rotation = rotation_from_transform(transform);
@@ -400,6 +530,80 @@ pub fn switch_to_project(
     }
     outgoing.structure_color = Some(customization.color.0);
     outgoing.structure_label = Some(customization.label.0.clone());
+    outgoing
+}
+
+/// Saves on every window-close/quit request, using whatever the player had
+/// open right before — the counterpart to `switch_to_project`'s own
+/// `save_library` call, for the one moment a project switch never fires:
+/// quitting while still on the project you started on.
+pub fn autosave_on_exit(
+    mut exit_events: MessageReader<AppExit>,
+    library: Res<ProjectLibrary>,
+    circuit: CircuitQueries,
+    structure_blocks: Query<(
+        &StructureBlockKind,
+        &StructureCell,
+        Option<&StructurePinLabel>,
+    )>,
+    camera: Single<(&Transform, &Projection), With<Camera2d>>,
+    customization: StructureCustomization,
+) {
+    if exit_events.read().next().is_none() {
+        return;
+    }
+    let (camera_transform, projection) = camera.into_inner();
+    let active_data = capture_active_project(
+        &circuit,
+        &structure_blocks,
+        camera_transform,
+        projection,
+        &customization,
+    );
+    save_library(&library, library.active, active_data);
+}
+
+/// Snapshots the currently-active circuit into `library`'s data for its own
+/// id, despawns it from the world, then respawns `target`'s saved circuit
+/// (or nothing, if `target` has never been visited) and restores its camera
+/// view. No-op if `target` is already active. Also resets every piece of
+/// transient editor state that could reference a now-despawned entity —
+/// same reasoning as `reset_transient_editor_state`'s own doc comment.
+#[allow(clippy::too_many_arguments)]
+pub fn switch_to_project(
+    target: ProjectId,
+    library: &mut ProjectLibrary,
+    commands: &mut Commands,
+    asset_server: &AssetServer,
+    circuit: &CircuitQueries,
+    despawn_targets: &Query<Entity, CircuitEntityFilter>,
+    structure_blocks: &Query<(
+        &StructureBlockKind,
+        &StructureCell,
+        Option<&StructurePinLabel>,
+    )>,
+    structure_despawn_targets: &Query<Entity, With<StructureCell>>,
+    customization: &mut StructureCustomization,
+    camera_transform: &mut Transform,
+    projection: &mut Projection,
+    state: &mut TransientEditorState,
+    view_switch: &mut ViewSwitchState,
+) {
+    if target == library.active {
+        return;
+    }
+
+    let outgoing = capture_active_project(
+        circuit,
+        structure_blocks,
+        camera_transform,
+        projection,
+        customization,
+    );
+    // Autosave on every switch, not just on quit — a crash or power loss
+    // between switches should still lose at most the in-progress edit, not
+    // every project visited earlier in the session.
+    save_library(library, library.active, outgoing.clone());
     library.data.insert(library.active, outgoing);
 
     for entity in despawn_targets.iter() {
@@ -584,5 +788,54 @@ fn orthographic_scale(projection: &Projection) -> f32 {
     match projection {
         Projection::Orthographic(ortho) => ortho.scale,
         _ => 1.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_file_round_trip_keeps_active_data_out_of_the_map() {
+        let active = ProjectId(0);
+        let other = ProjectId(1);
+        let active_data = ProjectData {
+            entities: vec![SavedEntity::Switch {
+                cell: IVec2::new(1, 2),
+                rotation: 0,
+                on: true,
+            }],
+            ..Default::default()
+        };
+        let other_data = ProjectData {
+            entities: vec![SavedEntity::Lamp {
+                cell: IVec2::new(3, 4),
+                rotation: 1,
+            }],
+            ..Default::default()
+        };
+
+        let save = SaveFile {
+            entries: vec![ProjectEntry {
+                id: active,
+                name: "Projet 1".into(),
+            }],
+            data: vec![(other, other_data), (active, active_data)],
+            active,
+            next_id: 2,
+        };
+        let json = serde_json::to_string(&save).unwrap();
+        let parsed: SaveFile = serde_json::from_str(&json).unwrap();
+
+        let (library, restored_active) = split_save_file(parsed);
+        assert!(!library.data.contains_key(&active));
+        assert!(matches!(
+            restored_active.entities.as_slice(),
+            [SavedEntity::Switch { on: true, .. }]
+        ));
+        assert!(matches!(
+            library.data[&other].entities.as_slice(),
+            [SavedEntity::Lamp { .. }]
+        ));
     }
 }
