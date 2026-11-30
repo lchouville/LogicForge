@@ -9,3 +9,20 @@
 # Graphify (VS Code extension) — local Python env + generated graph output
 /.graphify-venv
 /graphify-out
+
+# >>> myclaude-sync: shared agents/rules/skills, never commit (auto-generated) >>>
+.claude/agents/
+.claude/.agents-sync-rules-manifest
+.claude/.agents-sync-skills-manifest
+.claude/rules/agents.md
+.claude/rules/cicd.md
+.claude/rules/communication.md
+.claude/rules/design.md
+.claude/rules/docs.md
+.claude/rules/git.md
+.claude/rules/quality.md
+.claude/rules/workflow.md
+.claude/skills/brief-agent/
+.claude/skills/dispatch-taches/
+.claude/skills/lean-workflow/
+# <<< myclaude-sync <<<
