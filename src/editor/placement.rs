@@ -2,8 +2,12 @@ use bevy::prelude::*;
 
 use crate::simulation::components::GateKind;
 
-use super::resources::{ArmedTool, PendingRotation, PickCycleState, ToolKind};
-use super::spawn::{spawn_and_or_gate, spawn_lamp, spawn_not_gate, spawn_switch};
+use super::chip_instance::{ChipInstance, spawn_chip_instance};
+use super::project::ProjectLibrary;
+use super::resources::{
+    ArmedTool, ChipInstanceSlotAllocator, PendingRotation, PickCycleState, ToolKind,
+};
+use super::spawn::{spawn_and_or_gate, spawn_lamp, spawn_not_gate, spawn_pin_header, spawn_switch};
 
 pub fn handle_tool_arming(
     keys: Res<ButtonInput<KeyCode>>,
@@ -22,6 +26,8 @@ pub fn handle_tool_arming(
         Some(Some(ToolKind::Lamp))
     } else if keys.just_pressed(KeyCode::Digit6) {
         Some(Some(ToolKind::Cable))
+    } else if keys.just_pressed(KeyCode::Digit7) {
+        Some(Some(ToolKind::Pin))
     } else if keys.just_pressed(KeyCode::Digit0) || keys.just_pressed(KeyCode::Escape) {
         Some(None)
     } else {
@@ -82,13 +88,16 @@ pub fn pick_entity_at_cell(
     candidates.get(cycle.index).copied()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn place_tool(
     commands: &mut Commands,
     asset_server: &AssetServer,
+    library: &ProjectLibrary,
     tool: ToolKind,
     cell: IVec2,
     rotation: u8,
     z: f32,
+    slots: &mut ChipInstanceSlotAllocator,
 ) {
     match tool {
         ToolKind::Gate(GateKind::And) => {
@@ -105,6 +114,33 @@ pub fn place_tool(
         }
         ToolKind::Lamp => {
             spawn_lamp(commands, asset_server, cell, rotation, z);
+        }
+        ToolKind::Pin => {
+            spawn_pin_header(commands, asset_server, cell, rotation, "", z);
+        }
+        ToolKind::Chip(source) => {
+            // `None` means the source project has no structure to copy
+            // (never visited, or emptied since it was picked) — a harmless
+            // no-op, same as clicking an already-occupied cell with another
+            // tool armed.
+            if let Some((display_name, body_color, blocks)) = library.chip_blueprint(source) {
+                let interior = library.chip_interior(source);
+                spawn_chip_instance(
+                    commands,
+                    asset_server,
+                    cell,
+                    rotation,
+                    ChipInstance {
+                        source,
+                        display_name,
+                        body_color,
+                        blocks,
+                        interior,
+                    },
+                    z,
+                    slots,
+                );
+            }
         }
         ToolKind::Cable => {
             // Cables are placed via press+drag (see `handle_left_click_start`

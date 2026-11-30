@@ -26,6 +26,11 @@ pub const PIXEL_UNIT: f32 = GRID_CELL_SIZE / PIXEL_GRID_DIM as f32;
 pub const FIXED_TICK_SECONDS: f64 = 0.001;
 pub const LAMP_MAX: f32 = 1.0;
 pub const LABEL_FONT_SIZE: f32 = 14.0;
+/// Font size for a Pin/Lamp's own label, rendered directly in world space at
+/// its connection point (see `editor::chip_structure::pin_label_anchor`) —
+/// smaller than `LABEL_FONT_SIZE` so a short label fits comfortably within
+/// one `GRID_CELL_SIZE` cell instead of overflowing into its neighbors.
+pub const PIN_LABEL_FONT_SIZE: f32 = 10.0;
 /// UI text font, vendored under `assets/fonts/` (see `FiraMono-LICENSE`,
 /// SIL OFL) — Bevy's built-in default font is an ASCII-only subset (~19KB vs
 /// this file's ~170KB) that renders accented characters as missing-glyph
@@ -45,8 +50,31 @@ pub const SIDEBAR_WIDTH: f32 = 200.0;
 /// away from its interior circuit in the same ECS world, rather than needing
 /// to despawn/respawn either one when toggling between the two views — large
 /// enough that it's never visible at once with the interior circuit even
-/// fully zoomed out (`CAMERA_ZOOM_MAX_SCALE`).
-pub const STRUCTURE_SPACE_OFFSET: Vec2 = Vec2::new(100_000.0, 0.0);
+/// fully zoomed out (`CAMERA_ZOOM_MAX_SCALE`). Deliberately expressed as a
+/// multiple of `GRID_CELL_SIZE` rather than a bare literal: the tiled
+/// background grid (`sync_background_grid`) always draws at plain
+/// `cell_to_world(cell)`, with no offset of its own, so any offset here that
+/// isn't itself a whole number of cells desyncs the two grids — every
+/// structure block used to render visibly off the background grid's node
+/// icons until this was caught.
+pub const STRUCTURE_SPACE_OFFSET: Vec2 = Vec2::new(GRID_CELL_SIZE * 2_084.0, 0.0);
+/// World-space region where every placed `ChipInstance`'s private, actually-
+/// simulated copy of its source project's interior circuit lives (see
+/// `editor::chip_instance::ChipInstanceSlotAllocator`) — on the **Y** axis,
+/// deliberately distinct from `STRUCTURE_SPACE_OFFSET`'s X axis, so the two
+/// "parked far away" regions can never alias each other even if one offset
+/// is later tuned. Same reasoning as `STRUCTURE_SPACE_OFFSET` for staying a
+/// whole multiple of `GRID_CELL_SIZE`: keeps every nested circuit grid-
+/// aligned with the background grid.
+pub const CHIP_INTERIOR_SPACE_OFFSET: Vec2 = Vec2::new(0.0, GRID_CELL_SIZE * 4_096.0);
+/// Cell-space stride between two consecutive placed instances' private
+/// interior-circuit slots (`ChipInstanceSlotAllocator`) — generous enough
+/// that a reasonably-sized source circuit never spills into its neighbor's
+/// slot. Allocation is a flat, ever-increasing counter (never reused, never
+/// reset, not partitioned by nesting depth), so this same stride also
+/// separates a recursively-nested chip's own slot from every other slot,
+/// regardless of how deep it's nested.
+pub const CHIP_INTERIOR_INSTANCE_STRIDE_CELLS: i32 = 512;
 /// How close (in pixels) a click must land to a cable's line to select its
 /// body (as opposed to one of its endpoints) in Edit mode.
 pub const CABLE_BODY_HIT_DISTANCE: f32 = 6.0;
@@ -88,6 +116,9 @@ pub const COLOR_NEUTRAL: Color = Color::srgb(0.4, 0.4, 0.45);
 pub const COLOR_SWITCH: Color = Color::srgb(0.75, 0.75, 0.2);
 pub const COLOR_GATE: Color = Color::srgb(0.3, 0.3, 0.35);
 pub const COLOR_LAMP_OFF: Color = Color::srgb(0.25, 0.2, 0.1);
+/// Placeholder color for the interior `PinHeader` component while its real
+/// "PCB pin block" appearance streams in — dark plastic-connector black.
+pub const COLOR_PIN_HEADER: Color = Color::srgb(0.12, 0.12, 0.13);
 
 /// Fixed color for a Lampe block in the chip structure editor (see
 /// `editor::chip_structure`) — not tinted by `ActiveStructureColor`, since
@@ -95,6 +126,11 @@ pub const COLOR_LAMP_OFF: Color = Color::srgb(0.25, 0.2, 0.1);
 /// color of its own to fix here: it reuses the interior circuit's own
 /// `pin.json` appearance instead (see `chip_structure::spawn_structure_block`).
 pub const COLOR_STRUCTURE_LAMP: Color = Color::srgb(0.95, 0.85, 0.3);
+/// Lit tint for a placed `ChipInstance`'s Pin/Lamp socket when it carries a
+/// HIGH signal (see `chip_instance::sync_chip_instance_socket_color`) — a
+/// deliberately simple placeholder (plain white) rather than a proper glow,
+/// to refine later.
+pub const COLOR_CHIP_SOCKET_LIT: Color = Color::WHITE;
 /// Fixed choices offered for the chip structure's Corps (body) color — see
 /// `editor::chip_structure::ActiveStructureColor`.
 pub const STRUCTURE_COLOR_PALETTE: [Color; 6] = [

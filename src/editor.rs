@@ -1,4 +1,5 @@
 pub mod camera_control;
+pub mod chip_instance;
 pub mod chip_structure;
 pub mod chip_view;
 pub mod cursor;
@@ -6,6 +7,7 @@ pub mod edit_mode;
 pub mod hud;
 pub mod inspector;
 pub mod interaction;
+pub mod pin_header;
 pub mod placement;
 pub mod plugin;
 pub mod pointer;
